@@ -81,10 +81,16 @@ public sealed class LinkRemover
 
         // 2. remove
         var removed = new List<BackedUpItem>();
+        var scanner = new LinkScanner();
         foreach (var (item, backup) in prepared)
         {
             try
             {
+                if (WhyKeep(scanner, item) is { } reason)
+                {
+                    outcomes.Add(new RemovalOutcome(item.Path, false, "Not removed: " + reason));
+                    continue;
+                }
                 if (item.Kind == LinkKind.SymbolicLink)
                 {
                     if (item.IsDirectory) Directory.Delete(item.Path, recursive: false); else File.Delete(item.Path);
@@ -108,6 +114,23 @@ public sealed class LinkRemover
         AppendLog(batch, outcomes);
         if (removed.Count == 0) { try { Directory.Delete(dir, true); } catch (IOException) { } return (null, outcomes); }
         return (batch, outcomes);
+    }
+
+    /// <summary>
+    /// Looks at the item again right before it is deleted; null when it is still the dead link that was scanned.
+    /// A deleted link has no file backup, so a real file that took its place would be lost for good.
+    /// </summary>
+    private static string? WhyKeep(LinkScanner scanner, LinkItem item)
+    {
+        FileAttributes attributes;
+        try { attributes = File.GetAttributes(item.Path); }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { return "it is already gone"; }
+
+        var now = scanner.Inspect(item.Path, (attributes & FileAttributes.Directory) != 0, (attributes & FileAttributes.ReparsePoint) != 0);
+        if (now is null || now.Kind != item.Kind || now.IsDirectory != item.IsDirectory
+            || !string.Equals(now.Target, item.Target, StringComparison.OrdinalIgnoreCase)) return "it was replaced since the scan";
+        if (now.Status is LinkStatus.TargetMissing || now.Status == item.Status) return null;
+        return now.Status == LinkStatus.Ok ? "its target is back" : "its target can no longer be checked (" + now.Note + ")";
     }
 
     // ── History and undo ────────────────────────────────────────

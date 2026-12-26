@@ -8,8 +8,20 @@ namespace DeadLinks.Services;
 /// <summary>Finds shortcuts (.lnk, .url) and symbolic links / junctions and says whether their targets exist. Read only.</summary>
 public sealed class LinkScanner
 {
-    private static readonly TimeSpan NetworkTimeout = TimeSpan.FromSeconds(2.5);
+    /// <summary>What a look at a path says. Only <see cref="Missing"/> is proof that a target is gone.</summary>
+    internal enum Presence { Exists, Missing, Denied, NoAnswer }
+
     private readonly ConcurrentDictionary<string, bool> _unreachable = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Func<string, Presence> _probe;
+    private readonly TimeSpan _networkTimeout;
+
+    public LinkScanner() : this(null, TimeSpan.FromSeconds(2.5)) { }
+
+    internal LinkScanner(Func<string, Presence>? probe, TimeSpan networkTimeout)
+    {
+        _probe = probe ?? Probe;
+        _networkTimeout = networkTimeout;
+    }
 
     // ── Locations ───────────────────────────────────────────────
 
@@ -118,10 +130,17 @@ public sealed class LinkScanner
         FileSystemInfo info = isDirectory ? new DirectoryInfo(path) : new FileInfo(path);
         string? raw = info.LinkTarget;
         if (raw == null) return null;                                     // not a symbolic link or junction (cloud placeholder, dedup, …)
-        string target = System.IO.Path.IsPathRooted(raw) ? raw : System.IO.Path.GetFullPath(raw, System.IO.Path.GetDirectoryName(path)!);
-        if (target.StartsWith(@"\??\", StringComparison.Ordinal)) target = target[4..];
+        string target = ResolveLinkTarget(path, raw);
         var status = ClassifyTarget(target, out string note);
         return new LinkItem(path, LinkKind.SymbolicLink, target, status, note, isDirectory);
+    }
+
+    /// <summary>The full path a link points to. A target such as "\folder" means the drive the link is on, not the current one.</summary>
+    internal static string ResolveLinkTarget(string link, string raw)
+    {
+        if (raw.StartsWith(@"\??\UNC\", StringComparison.OrdinalIgnoreCase)) return @"\\" + raw[8..];
+        if (raw.StartsWith(@"\??\", StringComparison.Ordinal)) return raw[4..];
+        return System.IO.Path.IsPathFullyQualified(raw) ? raw : System.IO.Path.GetFullPath(raw, System.IO.Path.GetDirectoryName(link)!);
     }
 
     public static string? ReadUrlFile(string path)
@@ -166,30 +185,39 @@ public sealed class LinkScanner
                 note = $"Network location {host} is not reachable";
                 return LinkStatus.Unavailable;
             }
-            if (!ExistsWithTimeout(root, directory: true))
+            if (Look(root, network: true) != Presence.Exists)
             {
                 _unreachable[host] = true;
                 note = $"Network location {host} is not reachable";
                 return LinkStatus.Unavailable;
             }
         }
-        else if (!Directory.Exists(root))
+        else if (Look(root, network) != Presence.Exists)
         {
             note = $"Drive {root.TrimEnd('\\')} is not connected";
             return LinkStatus.Unavailable;
         }
 
-        bool exists = network ? ExistsWithTimeout(target, directory: null) : PathExists(target);
-        if (exists) return LinkStatus.Ok;
-
-        string? parent = System.IO.Path.GetDirectoryName(target.TrimEnd('\\'));
-        if (!string.IsNullOrEmpty(parent) && Directory.Exists(parent) && !CanList(parent))
+        // Missing is only certain when a folder above the target can be looked into and does not show it
+        for (string? path = target; !string.IsNullOrEmpty(path); path = System.IO.Path.GetDirectoryName(path.TrimEnd('\\')))
         {
-            note = "No permission to check this location";
-            return LinkStatus.Unchecked;
+            switch (Look(path, network))
+            {
+                case Presence.Exists when path == target:
+                    return LinkStatus.Ok;
+                case Presence.Exists when InTime(() => !Directory.Exists(path) || CanList(path), network, false):
+                    note = "The target no longer exists";
+                    return LinkStatus.TargetMissing;
+                case Presence.Exists or Presence.Denied:
+                    note = "No permission to check this location";
+                    return LinkStatus.Unchecked;
+                case Presence.NoAnswer:
+                    note = network ? "The network location did not answer in time" : "This location could not be read";
+                    return network ? LinkStatus.Unavailable : LinkStatus.Unchecked;
+            }
         }
-        note = "The target no longer exists";
-        return LinkStatus.TargetMissing;
+        note = "This location could not be read";
+        return LinkStatus.Unchecked;
     }
 
     private static bool PathExists(string path) => path.Length > 0 && (File.Exists(path) || Directory.Exists(path));
@@ -212,9 +240,25 @@ public sealed class LinkScanner
         catch (ArgumentException) { return false; }
     }
 
-    private static bool ExistsWithTimeout(string path, bool? directory)
+    private Presence Look(string path, bool network) => InTime(() => _probe(path), network, Presence.NoAnswer);
+
+    private T InTime<T>(Func<T> look, bool network, T noAnswer)
     {
-        var task = Task.Run(() => directory == true ? Directory.Exists(path) : directory == false ? File.Exists(path) : PathExists(path));
-        return task.Wait(NetworkTimeout) && task.Result;
+        if (!network) return look();
+        var task = Task.Run(look);
+        return task.Wait(_networkTimeout) ? task.Result : noAnswer;
+    }
+
+    /// <summary>Unlike File.Exists, tells "not there" from "not allowed" and "the drive or server failed".</summary>
+    private static Presence Probe(string path)
+    {
+        try
+        {
+            File.GetAttributes(path);
+            return Presence.Exists;
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { return Presence.Missing; }
+        catch (UnauthorizedAccessException) { return Presence.Denied; }
+        catch (Exception ex) when (ex is IOException or ArgumentException or NotSupportedException) { return Presence.NoAnswer; }
     }
 }

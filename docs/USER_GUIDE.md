@@ -8,7 +8,7 @@ A shortcut (.lnk), an internet shortcut (.url) to a local file, or a symbolic li
 ## What is never ticked or removed on its own
 | Listed as | Why | What DeadLinks does |
 |---|---|---|
-| **Drive offline** | The drive letter or network share is not connected now (USB drive, NAS). The shortcut may work again later. | Listed, never ticked. You can tick it yourself. |
+| **Drive offline** | The drive letter or network share is not connected now, or the network did not answer in time (USB drive, NAS). The shortcut may work again later. | Listed, never ticked. You can tick it yourself. |
 | **Not checked** | Microsoft Store apps, system shortcuts, installer (on-demand) shortcuts, web addresses (DeadLinks never goes online), places it has no permission to look into, damaged shortcut files. | Shown only if you tick *Also list…*. Cannot be selected. |
 | **Target exists** | Fine. | Shown only if you tick *Also list…*. |
 
