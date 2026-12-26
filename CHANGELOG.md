@@ -2,7 +2,7 @@
 
 All notable changes to DeadLinks. Versioning follows [Semantic Versioning](https://semver.org/); the version lives in `Directory.Build.props`.
 
-## [1.2.1] - Unreleased
+## [1.2.1] - 2026-12-27
 
 ### Fixed
 - **A link is checked again right before it is deleted.** If a real file had taken its place since the scan, that file was deleted for good. Items that were replaced, or whose target is back, are now kept and reported.
