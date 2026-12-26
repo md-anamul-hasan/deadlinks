@@ -2,6 +2,14 @@
 
 All notable changes to DeadLinks. Versioning follows [Semantic Versioning](https://semver.org/); the version lives in `Directory.Build.props`.
 
+## [1.2.1] - 2026-12-27
+
+### Fixed
+- **A link is checked again right before it is deleted.** If a real file had taken its place since the scan, that file was deleted for good. Items that were replaced, or whose target is back, are now kept and reported.
+- A network target that does not answer in time is listed as *Drive offline* and no longer ticked for removal as dead.
+- A target below a folder you may not open (for example in another user's profile), or one that Windows refuses to show, is *Not checked* instead of dead. Every folder above the target is now considered, not only the nearest.
+- Symbolic links to a path without a drive letter (`\folder`) are checked on the drive the link is on.
+
 ## [1.2.0] - 2026-11-19
 
 ### Changed

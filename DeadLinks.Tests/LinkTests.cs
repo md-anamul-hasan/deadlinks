@@ -136,6 +136,48 @@ public class LinkTests : IDisposable
     // ── Internet shortcuts (.url) ────────────────────────────────
 
     [Fact]
+    public void SlowNetworkTargetIsOfflineNotDead()
+    {
+        // The share answers at once, the file on it does not
+        var slow = new LinkScanner(path =>
+        {
+            if (path.EndsWith("app.exe", StringComparison.Ordinal)) Thread.Sleep(2000);
+            return LinkScanner.Presence.Exists;
+        }, TimeSpan.FromMilliseconds(100));
+
+        Assert.Equal(LinkStatus.Unavailable, slow.ClassifyTarget(@"\\nas\tools\app.exe", out string note));
+        Assert.Contains("in time", note);
+    }
+
+    [Fact]
+    public void FastNetworkTargetThatIsGoneIsDead()
+    {
+        var scanner = Fake(path => path.EndsWith("app.exe", StringComparison.Ordinal) ? LinkScanner.Presence.Missing : LinkScanner.Presence.Exists);
+        Assert.Equal(LinkStatus.TargetMissing, scanner.ClassifyTarget(@"\\nas\tools\app.exe", out _));
+    }
+
+    [Fact]
+    public void TargetBelowAFolderWithoutPermissionIsNotDead()
+    {
+        var scanner = Fake(path => path.Contains("Private", StringComparison.Ordinal)
+            ? (path.EndsWith("Private", StringComparison.Ordinal) ? LinkScanner.Presence.Denied : LinkScanner.Presence.Missing)
+            : LinkScanner.Presence.Exists);
+        Assert.Equal(LinkStatus.Unchecked, scanner.ClassifyTarget(@"\\nas\tools\Private\deep\down\app.exe", out string note));
+        Assert.Contains("permission", note);
+    }
+
+    private static LinkScanner Fake(Func<string, LinkScanner.Presence> probe) => new(probe, TimeSpan.FromSeconds(5));
+
+    [Theory]
+    [InlineData(@"D:\links\a", @"\data\b", @"D:\data\b")]
+    [InlineData(@"D:\links\a", @"..\b", @"D:\b")]
+    [InlineData(@"D:\links\a", @"C:\b", @"C:\b")]
+    [InlineData(@"D:\links\a", @"\??\C:\b", @"C:\b")]
+    [InlineData(@"D:\links\a", @"\??\UNC\nas\share\b", @"\\nas\share\b")]
+    public void LinkTargetsAreResolvedFromTheLinksOwnDrive(string link, string raw, string expected) =>
+        Assert.Equal(expected, LinkScanner.ResolveLinkTarget(link, raw));
+
+    [Fact]
     public void UrlFilesToLocalFilesAreCheckedAndWebAddressesAreNot()
     {
         string real = MakeFile("doc.txt");
@@ -350,6 +392,43 @@ public class LinkTests : IDisposable
         Assert.True(outcomes.Single().Removed, outcomes.Single().Message);
         Assert.Equal("Moved to the Recycle Bin", outcomes.Single().Message);
         Assert.False(File.Exists(dead));
+    }
+
+    [Fact]
+    public void LinkReplacedByARealFileSinceTheScanIsKept()
+    {
+        string anchor = MakeFile("anchor.txt"), link = P("link.txt");
+        if (!TrySymlink(link, Path.Combine(Path.GetDirectoryName(anchor)!, "gone.txt"))) return;
+        var item = ScanOne(link);
+        Assert.Equal(LinkStatus.TargetMissing, item.Status);
+
+        File.Delete(link);
+        File.WriteAllText(link, "important");
+        var (batch, outcomes) = new LinkRemover(_data).Remove([item]);
+
+        Assert.Null(batch);
+        Assert.False(outcomes.Single().Removed);
+        Assert.Equal("important", File.ReadAllText(link));
+    }
+
+    [Fact]
+    public void LinkWhoseTargetCameBackSinceTheScanIsKept()
+    {
+        string target = Path.Combine(Path.GetDirectoryName(MakeFile("anchor.txt"))!, "back.txt"), link = P("link.txt");
+        if (!TrySymlink(link, target)) return;
+        var item = ScanOne(link);
+
+        File.WriteAllText(target, "x");
+        var (_, outcomes) = new LinkRemover(_data).Remove([item]);
+
+        Assert.False(outcomes.Single().Removed);
+        Assert.NotNull(new FileInfo(link).LinkTarget);
+    }
+
+    private static bool TrySymlink(string link, string target)
+    {
+        try { File.CreateSymbolicLink(link, target); return true; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }   // needs developer mode or administrator rights
     }
 
     [Fact]
